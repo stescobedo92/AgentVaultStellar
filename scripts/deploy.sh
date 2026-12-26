@@ -41,7 +41,8 @@ sc contract build --package agent-vault-stellar --locked
 
 echo "==> 3/5 Deploy"
 TOKEN_ID=$(sc contract id asset --asset native)
-DEPLOY_LEDGER=$(sc ledger latest --output json | sed -n 's/.*"sequence":[[:space:]]*\([0-9]*\).*/\1/p')
+DEPLOY_LEDGER=$(sc ledger latest --output json | sed -n 's/.*"sequence":[[:space:]]*\([0-9][0-9]*\).*/\1/p')
+[ -n "$DEPLOY_LEDGER" ] || { echo "Could not read the latest ledger number." >&2; exit 1; }
 CONTRACT_ID=$(sc contract deploy --source-account owner \
   --wasm target/wasm32v1-none/release/agent_vault_stellar.wasm)
 
@@ -53,6 +54,10 @@ owner_call add_to_allowlist --address "$DESTINATION"
 owner_call deposit --from "$OWNER" --amount "$FUNDING"
 
 echo "==> 5/5 Write $CONFIG_FILE and .env"
+# Read the keys first: bash ignores a command that fails inside a here-document.
+OWNER_SECRET=$(sc keys secret owner)
+AGENT_SECRET=$(sc keys secret agent)
+ATTACKER_SECRET=$(sc keys secret attacker)
 cat > "$CONFIG_FILE" <<JSON
 {
   "network": "testnet",
@@ -71,9 +76,9 @@ JSON
 (
   umask 077
   cat > .env <<ENV
-OWNER_SECRET=$(sc keys secret owner)
-AGENT_SECRET=$(sc keys secret agent)
-ATTACKER_SECRET=$(sc keys secret attacker)
+OWNER_SECRET=$OWNER_SECRET
+AGENT_SECRET=$AGENT_SECRET
+ATTACKER_SECRET=$ATTACKER_SECRET
 ENV
 )
 
