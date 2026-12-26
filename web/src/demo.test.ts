@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { runDemo, steps, type Attempt } from './demo'
+import { blockedAmount, runDemo, steps, type Attempt } from './demo'
 import type { Rejection } from './vault'
 
 const XLM = 10_000_000n
@@ -52,4 +52,13 @@ test('a paused vault blocks all four steps', async () => {
 test('gives up on a budget that is too large to exhaust', async () => {
   const attempts = await run(fakeVault({ budget: 1_000_000n * XLM }))
   expect(attempts).toHaveLength(3 + 20)
+})
+
+test('keeps showing a blocked payment while the next one is on its way', () => {
+  const attempt = (amount: bigint, rejection?: Rejection | null) =>
+    ({ amount, receipt: rejection === undefined ? undefined : { hash: 'hash', rejection } }) as Attempt
+  expect(blockedAmount([])).toBeUndefined()
+  expect(blockedAmount([attempt(5n, null)])).toBeUndefined()
+  expect(blockedAmount([attempt(5n, null), attempt(500n, 'ExceedsPerPayment'), attempt(1n)])).toBe(500n)
+  expect(blockedAmount([attempt(500n, 'ExceedsPerPayment'), attempt(5n, null)])).toBeUndefined()
 })

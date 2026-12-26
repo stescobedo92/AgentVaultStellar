@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { contractUrl } from './config'
-import type { Attempt } from './demo'
+import { blockedAmount, type Attempt } from './demo'
 import { DemoPanel } from './DemoPanel'
 import { History } from './History'
 import { OwnerPanel } from './OwnerPanel'
@@ -31,7 +31,7 @@ export function App() {
 
       {vault && (
         <main>
-          <StatusPanel vault={vault} payments={payments ?? []} lastAttempt={attempts.at(-1)} />
+          <StatusPanel vault={vault} payments={payments ?? []} blocked={blockedAmount(attempts)} />
           <div className="columns">
             <DemoPanel state={vault.state} attempts={attempts} setAttempts={setAttempts} refresh={refresh} />
             <OwnerPanel state={vault.state} refresh={refresh} />

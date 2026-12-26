@@ -1,15 +1,15 @@
 import { accountUrl, contractUrl, config } from './config'
-import type { Attempt } from './demo'
 import { formatXlm, shorten } from './format'
 import { paymentsToday, type Payment, type Vault } from './vault'
 
 interface Props {
   vault: Vault
   payments: Payment[]
-  lastAttempt: Attempt | undefined
+  /** Size of the last attempt, if the contract blocked it. */
+  blocked: bigint | undefined
 }
 
-export function StatusPanel({ vault, payments, lastAttempt }: Props) {
+export function StatusPanel({ vault, payments, blocked }: Props) {
   const { state, balance } = vault
   return (
     <section className="door" aria-label="Vault status">
@@ -27,7 +27,7 @@ export function StatusPanel({ vault, payments, lastAttempt }: Props) {
         budget={state.daily_budget}
         spent={state.spent_today}
         blocks={paymentsToday(payments, Number(state.last_reset_day), state.spent_today)}
-        blocked={lastAttempt?.receipt?.rejection ? lastAttempt.amount : undefined}
+        blocked={blocked}
       />
 
       <dl className="parties">
@@ -59,7 +59,6 @@ interface ChannelProps {
   budget: bigint
   spent: bigint
   blocks: bigint[]
-  /** Size of the last attempt, if the contract blocked it. */
   blocked: bigint | undefined
 }
 

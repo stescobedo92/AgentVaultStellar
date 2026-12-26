@@ -46,3 +46,9 @@ export async function runDemo(
     }
   }
 }
+
+/** The size of the latest payment with a result, if the contract blocked it. */
+export function blockedAmount(attempts: Attempt[]): bigint | undefined {
+  const latest = attempts.findLast((attempt) => attempt.receipt)
+  return latest?.receipt?.rejection ? latest.amount : undefined
+}
