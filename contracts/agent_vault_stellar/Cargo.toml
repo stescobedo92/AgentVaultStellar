@@ -1,0 +1,17 @@
+[package]
+name = "agent-vault-stellar"
+description = "Soroban vault that lets an AI agent pay only within owner-defined rules"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
