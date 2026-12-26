@@ -84,9 +84,9 @@ async fn the_vault_enforces_every_rule_on_testnet() -> Result<()> {
     // budget, hits the kill switch and takes most of the money out.
     let owner_actions = async {
         for (function, args) in [
-            ("set_rules", vec![(10 * XLM).into(), (30 * XLM).into()]),
+            ("set_rules", vec![(10 * XLM).into(), (50 * XLM).into()]),
             ("pause", vec![]),
-            ("withdraw", vec![(900 * XLM).into()]),
+            ("withdraw", vec![(970 * XLM).into()]),
         ] {
             let receipt = vault.submit(&owner, function, args).await?;
             println!("{function} by the owner: {receipt:?}");
@@ -96,24 +96,30 @@ async fn the_vault_enforces_every_rule_on_testnet() -> Result<()> {
     };
     tokio::try_join!(owner_actions, assert_unauthorized(&vault, &agent, &config))?;
     let paused = State {
-        daily_budget: 30 * XLM,
+        daily_budget: 50 * XLM,
         paused: true,
         ..spent
     };
     assert_eq!(vault.state().await?, paused);
-    assert_eq!(vault.balance().await?, 75 * XLM);
+    assert_eq!(vault.balance().await?, 5 * XLM);
 
     // A payment that is valid in every other way fails only while paused.
     let blocked = vault.pay(&agent, &config.destination, XLM, "x").await?;
     println!("pay while paused: {blocked:?}");
     assert_eq!(blocked.rejection, Some(Rejection::Paused));
-    assert_eq!(vault.balance().await?, 75 * XLM);
+    assert_eq!(vault.balance().await?, 5 * XLM);
 
     let unpaused = vault.submit(&owner, "unpause", vec![]).await?;
     assert_eq!(unpaused.rejection, None);
     let resumed = vault.pay(&agent, &config.destination, XLM, "x").await?;
     assert_eq!(resumed.rejection, None);
-    assert_eq!(vault.balance().await?, 74 * XLM);
+    assert_eq!(vault.balance().await?, 4 * XLM);
+
+    // Within every rule, but more than the vault still holds.
+    let unfunded = vault.pay(&agent, &config.destination, 5 * XLM, "x").await?;
+    println!("pay more than the vault holds: {unfunded:?}");
+    assert_eq!(unfunded.rejection, Some(Rejection::InsufficientBalance));
+    assert_eq!(vault.balance().await?, 4 * XLM);
     assert_eq!(vault.state().await?.spent_today, 26 * XLM);
     Ok(())
 }

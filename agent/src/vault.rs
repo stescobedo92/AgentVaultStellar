@@ -192,31 +192,53 @@ impl Vault {
         tx.fee = INCLUSION_FEE + u32::try_from(resources.resource_fee)?;
         tx.ext = TransactionExt::V1(resources);
 
-        let hash = self
-            .rpc
-            .send_transaction(&signer.sign(tx, self.network_id)?)
-            .await?;
+        self.send(tx, signer).await
+    }
+
+    /// From here on every error names the transaction, because it may have gone
+    /// through anyway.
+    async fn send(&self, tx: Transaction, signer: &Signer) -> Result<Receipt> {
+        let hash = Hash(tx.hash(self.network_id)?);
+        let envelope = signer.sign(tx, self.network_id)?;
+        self.rpc
+            .send_transaction(&envelope)
+            .await
+            .with_context(|| unconfirmed(&hash))?;
         self.wait_for(&hash).await
     }
 
-    /// Resources for a call that is going to be rejected. The contract refuses
-    /// it after reading its own state, which is exactly what `get_state` does,
-    /// so that call's footprint fits. The rest is padded because a rejection
-    /// also checks a signature and builds an error.
+    /// Resources for a call that is going to be rejected. Before refusing, the
+    /// contract reads at most its own state and its token balance, so the
+    /// footprints of those two reads cover it. The rest is padded because a
+    /// rejection also checks a signature and builds an error.
     async fn rejection_resources(&self) -> Result<SorobanTransactionData> {
-        let call = invocation(&self.contract, "get_state", vec![])?;
-        let simulation = self.simulate(&transaction([0; 32], 0, call)?).await?;
-        let mut data = simulation.transaction_data()?;
-        data.resources.instructions *= 3;
-        data.resource_fee *= 3;
+        let vault = ScVal::Address(self.contract.clone());
+        let (state, balance) = tokio::try_join!(
+            self.simulate_read(invocation(&self.contract, "get_state", vec![])?),
+            self.simulate_read(invocation(&self.token, "balance", vec![vault])?),
+        )?;
+        let mut data = state.transaction_data()?;
+        let extra = balance.transaction_data()?;
+        let resources = &mut data.resources;
+        let mut keys = resources.footprint.read_only.to_vec();
+        keys.extend(extra.resources.footprint.read_only.to_vec());
+        resources.footprint.read_only = keys.try_into()?;
+        resources.instructions = (resources.instructions + extra.resources.instructions) * 3;
+        resources.disk_read_bytes += extra.resources.disk_read_bytes;
+        data.resource_fee = (data.resource_fee + extra.resource_fee) * 3;
         Ok(data)
     }
 
-    async fn read(&self, call: InvokeContractArgs) -> Result<ScVal> {
+    async fn simulate_read(&self, call: InvokeContractArgs) -> Result<SimulateTransactionResponse> {
         let simulation = self.simulate(&transaction([0; 32], 0, call)?).await?;
         if let Some(error) = simulation.error {
             bail!("the contract could not be read: {error}");
         }
+        Ok(simulation)
+    }
+
+    async fn read(&self, call: InvokeContractArgs) -> Result<ScVal> {
+        let simulation = self.simulate_read(call).await?;
         let result = simulation.results()?.into_iter().next();
         Ok(result.context("the simulation returned no result")?.xdr)
     }
@@ -239,10 +261,14 @@ impl Vault {
         }
     }
 
+    /// Asks until the transaction is in a ledger, through any connection problems.
     async fn wait_for(&self, hash: &Hash) -> Result<Receipt> {
         let deadline = tokio::time::Instant::now() + VALID_FOR + Duration::from_secs(10);
         while tokio::time::Instant::now() < deadline {
-            let response = self.rpc.get_transaction(hash).await?;
+            let Ok(response) = self.rpc.get_transaction(hash).await else {
+                tokio::time::sleep(POLL_INTERVAL).await;
+                continue;
+            };
             let rejection = match response.status.as_str() {
                 "SUCCESS" => None,
                 "FAILED" => Some(Rejection::from_diagnostics(
@@ -260,8 +286,12 @@ impl Vault {
                 rejection,
             });
         }
-        bail!("transaction {hash} was not included in a ledger")
+        bail!(unconfirmed(hash))
     }
+}
+
+fn unconfirmed(hash: &Hash) -> String {
+    format!("the network did not confirm transaction {hash}; look it up before you try again")
 }
 
 pub fn address_value(address: &str) -> Result<ScVal> {
@@ -314,7 +344,81 @@ fn transaction(source: [u8; 32], sequence: i64, call: InvokeContractArgs) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+    };
     use stellar_xdr::ScMapEntry;
+
+    /// A vault behind an RPC server that gives one answer per request: this
+    /// JSON result, or a server error for `None`.
+    fn vault_behind(answers: &'static [Option<&'static str>]) -> Vault {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let rpc_url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for answer in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                let mut line = String::new();
+                while request.read_line(&mut line).unwrap() > 2 {
+                    if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                let mut body = vec![0; length];
+                request.read_exact(&mut body).unwrap();
+                let id = &serde_json::from_slice::<serde_json::Value>(&body).unwrap()["id"];
+                let (status, body) = match answer {
+                    Some(result) => (
+                        "200 OK",
+                        format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{result}}}"#),
+                    ),
+                    None => ("503 Service Unavailable", String::new()),
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let address = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+        Vault {
+            rpc: Client::new(&rpc_url).unwrap(),
+            network_id: [0; 32],
+            contract: ScAddress::from_str(address).unwrap(),
+            token: ScAddress::from_str(address).unwrap(),
+            last_write: AtomicU32::new(0),
+        }
+    }
+
+    #[tokio::test]
+    async fn keeps_asking_for_the_result_when_the_connection_drops() {
+        let vault = vault_behind(&[
+            None,
+            Some(r#"{"status":"NOT_FOUND"}"#),
+            Some(r#"{"status":"SUCCESS","ledger":7}"#),
+        ]);
+        let receipt = vault.wait_for(&Hash([9; 32])).await.unwrap();
+        assert_eq!(receipt.hash, "09".repeat(32));
+        assert_eq!(receipt.rejection, None);
+        assert_eq!(vault.last_write.load(Ordering::Relaxed), 7);
+    }
+
+    #[tokio::test]
+    async fn a_payment_that_may_have_been_sent_is_reported_with_its_hash() {
+        let vault = vault_behind(&[None]);
+        let signer = Signer(SigningKey::from_bytes(&[1; 32]));
+        let call = invocation(&vault.contract, "pay", vec![]).unwrap();
+        let tx = transaction(signer.public_key(), 1, call).unwrap();
+        let hash = Hash(tx.hash(vault.network_id).unwrap()).to_string();
+        let error = vault.send(tx, &signer).await.unwrap_err();
+        assert!(format!("{error:#}").contains(&hash), "{error:#}");
+    }
 
     #[test]
     fn decodes_the_contract_state_by_field_name() {

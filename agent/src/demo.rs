@@ -1,4 +1,4 @@
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
 
 use crate::{
@@ -131,7 +131,8 @@ async fn attempt(
     } else {
         0
     };
-    let (new_balance, after) = tokio::try_join!(vault.balance(), vault.state())?;
+    let (new_balance, after) = tokio::try_join!(vault.balance(), vault.state())
+        .with_context(|| format!("could not verify transaction {}", receipt.hash))?;
     let (spent, new_spent) = (before.spent_today, after.spent_today);
     println!(
         "\n      pay {} XLM to {}…{}",
