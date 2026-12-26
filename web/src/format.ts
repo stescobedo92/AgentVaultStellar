@@ -18,3 +18,7 @@ export function parseXlm(input: string): bigint | null {
 export function shorten(address: string): string {
   return `${address.slice(0, 4)}…${address.slice(-4)}`
 }
+
+export function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+}

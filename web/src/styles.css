@@ -274,7 +274,10 @@ section > * + h3 {
   border-color: var(--paid);
 }
 
-.attempts li.blocked {
+.attempts li.blocked,
+.attempts li.failed,
+.attempts li.unconfirmed,
+.attempts li.unsent {
   border-color: var(--alarm);
 }
 
@@ -286,7 +289,10 @@ section > * + h3 {
   color: var(--paid);
 }
 
-.blocked strong {
+.blocked strong,
+.failed strong,
+.unconfirmed strong,
+.unsent strong {
   color: var(--alarm);
 }
 

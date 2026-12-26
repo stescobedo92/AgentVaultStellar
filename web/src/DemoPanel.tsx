@@ -1,10 +1,10 @@
 import { useState, type Dispatch, type SetStateAction } from 'react'
 import { config, txUrl } from './config'
-import { runDemo, steps, type Attempt } from './demo'
+import { outcome, runDemo, steps, type Attempt, type Outcome } from './demo'
 import { formatXlm, shorten } from './format'
 import { explain } from './explain'
+import { messageOf } from './feed'
 import { keySigner } from './signers'
-import { messageOf } from './useVault'
 import { arg, submit, type VaultState } from './vault'
 
 interface Props {
@@ -41,8 +41,8 @@ export function DemoPanel({ state, attempts, setAttempts, refresh }: Props) {
     }
   }
 
-  const paid = attempts.filter((a) => a.receipt?.rejection === null).length
-  const blocked = attempts.filter((a) => a.receipt?.rejection).length
+  const count = (wanted: Outcome) => attempts.filter((attempt) => outcome(attempt) === wanted).length
+  const paid = count('paid')
 
   return (
     <section>
@@ -80,7 +80,7 @@ export function DemoPanel({ state, attempts, setAttempts, refresh }: Props) {
               {attempts
                 .filter((attempt) => attempt.step === index)
                 .map((attempt) => (
-                  <Result key={attempt.id} attempt={attempt} state={state} />
+                  <Result key={attempt.id} attempt={attempt} />
                 ))}
             </ul>
           </li>
@@ -94,7 +94,7 @@ export function DemoPanel({ state, attempts, setAttempts, refresh }: Props) {
       )}
       {!running && !error && attempts.length > 0 && (
         <p className="notice" role="status">
-          The agent made {paid} {paid === 1 ? 'payment' : 'payments'}. The contract blocked {blocked}.
+          The agent made {paid} {paid === 1 ? 'payment' : 'payments'}. The contract blocked {count('blocked')}.
         </p>
       )}
     </section>
@@ -115,19 +115,26 @@ function Outlook({ state }: { state: VaultState }) {
   return null
 }
 
-function Result({ attempt, state }: { attempt: Attempt; state: VaultState }) {
-  const { receipt } = attempt
-  const outcome = !receipt ? 'sending' : receipt.rejection ? 'blocked' : 'paid'
+const RESULTS: Record<Exclude<Outcome, 'blocked'>, string> = {
+  sending: 'Waiting for the ledger…',
+  paid: 'Paid',
+  failed: 'Failed: no money moved',
+  unconfirmed: 'No answer yet: check the transaction',
+  unsent: 'Not sent',
+}
+
+function Result({ attempt }: { attempt: Attempt }) {
+  const result = outcome(attempt)
+  const hash = attempt.receipt?.hash ?? attempt.unconfirmed
   return (
-    <li className={outcome}>
+    <li className={result}>
       <span>
         {formatXlm(attempt.amount)} XLM to {shorten(attempt.to)}
       </span>
       <strong>
-        {!receipt && 'Waiting for the ledger…'}
-        {receipt && (receipt.rejection ? `Blocked: ${explain(receipt.rejection, state)}` : 'Paid')}
+        {result === 'blocked' ? `Blocked: ${explain(attempt.receipt!.rejection!)}` : RESULTS[result]}
       </strong>
-      {receipt && <a href={txUrl(receipt.hash)}>View transaction</a>}
+      {hash && <a href={txUrl(hash)}>View transaction</a>}
     </li>
   )
 }

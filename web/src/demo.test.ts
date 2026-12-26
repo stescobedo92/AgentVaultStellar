@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
-import { blockedAmount, runDemo, steps, type Attempt } from './demo'
-import type { Rejection } from './vault'
+import { blockedAmount, outcome, runDemo, steps, type Attempt } from './demo'
+import { UnconfirmedError, type Rejection } from './vault'
 
 const XLM = 10_000_000n
 
@@ -54,11 +54,36 @@ test('gives up on a budget that is too large to exhaust', async () => {
   expect(attempts).toHaveLength(3 + 20)
 })
 
+const attempt = (amount: bigint, rejection?: Rejection | null) =>
+  ({ amount, receipt: rejection === undefined ? undefined : { hash: 'hash', rejection } }) as Attempt
+
 test('keeps showing a blocked payment while the next one is on its way', () => {
-  const attempt = (amount: bigint, rejection?: Rejection | null) =>
-    ({ amount, receipt: rejection === undefined ? undefined : { hash: 'hash', rejection } }) as Attempt
   expect(blockedAmount([])).toBeUndefined()
   expect(blockedAmount([attempt(5n, null)])).toBeUndefined()
   expect(blockedAmount([attempt(5n, null), attempt(500n, 'ExceedsPerPayment'), attempt(1n)])).toBe(500n)
   expect(blockedAmount([attempt(500n, 'ExceedsPerPayment'), attempt(5n, null)])).toBeUndefined()
+})
+
+test('never credits the contract with a failure it did not cause', () => {
+  expect(outcome(attempt(5n))).toBe('sending')
+  expect(outcome(attempt(5n, null))).toBe('paid')
+  expect(outcome(attempt(5n, 'Paused'))).toBe('blocked')
+  expect(outcome(attempt(5n, 'Unknown'))).toBe('failed')
+  expect(blockedAmount([attempt(5n, 'Unknown')])).toBeUndefined()
+})
+
+test('a payment without a confirmed result says so and keeps its hash', async () => {
+  const seen: Attempt[] = []
+  const pay = () => Promise.reject(new UnconfirmedError('abc'))
+  await expect(runDemo(pay, { destination: 'shop', attacker: 'thief' }, (a) => seen.push(a))).rejects.toThrow('abc')
+  expect(seen).toHaveLength(2)
+  expect(outcome(seen[1]!)).toBe('unconfirmed')
+  expect(seen[1]!.unconfirmed).toBe('abc')
+})
+
+test('a payment that never left the browser is not left waiting', async () => {
+  const seen: Attempt[] = []
+  const pay = () => Promise.reject(new Error('no account'))
+  await expect(runDemo(pay, { destination: 'shop', attacker: 'thief' }, (a) => seen.push(a))).rejects.toThrow()
+  expect(outcome(seen[1]!)).toBe('unsent')
 })

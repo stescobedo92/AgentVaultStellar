@@ -12,6 +12,7 @@ import {
   type Transaction,
 } from '@stellar/stellar-sdk'
 import { config } from './config'
+import { toHex } from './format'
 
 /** The contract's `Error` enum, in order. A test keeps both in sync. */
 const CONTRACT_ERRORS = [
@@ -75,6 +76,16 @@ export class RejectedError extends Error {
   }
 }
 
+/** A signed transaction whose result never arrived. It may still have gone through. */
+export class UnconfirmedError extends Error {
+  readonly hash: string
+
+  constructor(hash: string) {
+    super(`The network did not confirm transaction ${hash}. Look it up before you try again.`)
+    this.hash = hash
+  }
+}
+
 /** Bid, in stroops, to get into the next ledger. Usually far less is charged. */
 const INCLUSION_FEE = '10000'
 const VALID_FOR_SECONDS = 60
@@ -115,10 +126,8 @@ export async function readPayments(cursor?: string): Promise<{ payments: Payment
       topics: [[xdr.ScVal.scvSymbol('payment').toXdr('base64'), '*']],
     },
   ]
-  let page: rpc.Api.GetEventsResponse
-  if (cursor) {
-    page = await server.getEvents({ filters, cursor, limit: EVENTS_PAGE })
-  } else {
+  let page = cursor ? await eventsAfter(filters, cursor) : undefined
+  if (!page) {
     const { oldestLedger } = await server.getHealth()
     // The oldest ledger moves while we ask, so stay a little ahead of it.
     const startLedger = Math.max(config.deployLedger, oldestLedger + 20)
@@ -130,6 +139,17 @@ export async function readPayments(cursor?: string): Promise<{ payments: Payment
     payments.push(...page.events.map(parsePayment))
   }
   return { payments, cursor: page.cursor }
+}
+
+/** Undefined if the cursor is older than what the RPC keeps, as in a tab that slept for a week. */
+async function eventsAfter(filters: rpc.Api.EventFilter[], cursor: string) {
+  try {
+    return await server.getEvents({ filters, cursor, limit: EVENTS_PAGE })
+  } catch (cause) {
+    const { oldestLedger } = await server.getHealth()
+    if (ledgerOf(cursor) < oldestLedger) return undefined
+    throw cause
+  }
 }
 
 /** Event cursors start with a 64-bit ID whose upper half is the ledger. */
@@ -192,20 +212,28 @@ export async function submit(
     throw new RejectedError(rejectionFrom(rpc.inspectDiagnosticEvents(simulation)))
   }
 
-  const sent = await server.sendTransaction(await signer.sign(prepared))
+  const signed = await signer.sign(prepared)
+  const hash = toHex(signed.hash())
+  const sent = await server.sendTransaction(signed).catch(() => {
+    throw new UnconfirmedError(hash)
+  })
   if (sent.status !== 'PENDING' && sent.status !== 'DUPLICATE') {
     throw new Error(`The network did not take the transaction (${sent.status}). Try again.`)
   }
-  const result = await server.pollTransaction(sent.hash, { attempts: VALID_FOR_SECONDS + 10 })
-  if (result.status === rpc.Api.GetTransactionStatus.NOT_FOUND) {
-    throw new Error('The transaction did not make it into a ledger in time. Try again.')
-  }
+  const result = await resultOf(hash)
   lastWrite = Math.max(lastWrite, result.ledger)
   const failed = result.status === rpc.Api.GetTransactionStatus.FAILED
-  return {
-    hash: sent.hash,
-    rejection: failed ? rejectionFrom(rpc.inspectDiagnosticEvents(result)) : null,
+  return { hash, rejection: failed ? rejectionFrom(rpc.inspectDiagnosticEvents(result)) : null }
+}
+
+/** Asks until the transaction is in a ledger, through any connection problems. */
+async function resultOf(hash: string) {
+  for (let second = 0; second < VALID_FOR_SECONDS + 10; second++) {
+    const result = await server.getTransaction(hash).catch(() => undefined)
+    if (result && result.status !== rpc.Api.GetTransactionStatus.NOT_FOUND) return result
+    await sleep(1000)
   }
+  throw new UnconfirmedError(hash)
 }
 
 /** The first error the host reported while executing the transaction. */
@@ -218,20 +246,25 @@ export function rejectionFrom(events: rpc.DiagnosticEventInfo[]): Rejection {
 }
 
 /**
- * Resources for a call that is going to be rejected. The contract refuses it
- * after reading its own state, which is exactly what `get_state` does, so that
- * call's footprint fits. The rest is padded because a rejection also checks a
- * signature and builds an error.
+ * Resources for a call that is going to be rejected. Before refusing, the
+ * contract reads at most its own state and its token balance, so the footprints
+ * of those two reads cover it. The rest is padded because a rejection also
+ * checks a signature and builds an error.
  */
 async function rejectionResources() {
-  const call = new Contract(config.contractId).call('get_state')
-  const simulation = await simulate(transaction(new Account(NOBODY, '0'), call))
-  if (rpc.Api.isSimulationError(simulation)) throw new Error(simulation.error)
-  const data = simulation.transactionData.build()
-  const { instructions, diskReadBytes, writeBytes } = data.resources
-  return new SorobanDataBuilder(data)
-    .setResources(instructions * 3, diskReadBytes, writeBytes)
-    .setResourceFee(data.resourceFee * 3n)
+  const reads = await Promise.all([
+    simulateRead(config.contractId, 'get_state'),
+    simulateRead(config.tokenId, 'balance', arg.address(config.contractId)),
+  ])
+  const [state, balance] = reads.map((read) => read.transactionData.build()) as [xdr.SorobanTransactionData, xdr.SorobanTransactionData]
+  return new SorobanDataBuilder(state)
+    .appendFootprint(balance.resources.footprint.readOnly, [])
+    .setResources(
+      (state.resources.instructions + balance.resources.instructions) * 3,
+      state.resources.diskReadBytes + balance.resources.diskReadBytes,
+      0,
+    )
+    .setResourceFee((state.resourceFee + balance.resourceFee) * 3n)
     .build()
 }
 
@@ -269,10 +302,15 @@ function transaction(source: Account, operation: ReturnType<Contract['call']>): 
 }
 
 async function read(contractId: string, method: string, ...args: xdr.ScVal[]): Promise<unknown> {
+  const simulation = await simulateRead(contractId, method, ...args)
+  return scValToNative(simulation.result!.retval)
+}
+
+async function simulateRead(contractId: string, method: string, ...args: xdr.ScVal[]) {
   const call = new Contract(contractId).call(method, ...args)
   const simulation = await simulate(transaction(new Account(NOBODY, '0'), call))
   if (rpc.Api.isSimulationError(simulation)) throw new Error(simulation.error)
-  return scValToNative(simulation.result!.retval)
+  return simulation
 }
 
 /** Simulates against a node that has already seen our last write. */
@@ -280,6 +318,8 @@ async function simulate(tx: Transaction): Promise<rpc.Api.SimulateTransactionRes
   for (;;) {
     const simulation = await server.simulateTransaction(tx)
     if (simulation.latestLedger >= lastWrite) return simulation
-    await new Promise((resolve) => setTimeout(resolve, 1000))
+    await sleep(1000)
   }
 }
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))

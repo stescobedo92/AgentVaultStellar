@@ -24,7 +24,7 @@ export function App() {
 
       {error && (
         <p className="notice bad" role="alert">
-          Could not read the vault from the network: {error}. Trying again every 5 seconds.
+          Could not read everything from the network: {error}. Trying again every 5 seconds.
         </p>
       )}
       {!vault && !error && <p className="muted">Reading the vault from Stellar testnet…</p>}

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { formatXlm, parseXlm, shorten } from './format'
+import { formatXlm, parseXlm, shorten, toHex } from './format'
 
 test('formats stroops as XLM without trailing zeros', () => {
   expect(formatXlm(0n)).toBe('0')
@@ -23,4 +23,8 @@ test('refuses amounts the contract would refuse or that would be rounded', () =>
 
 test('shortens addresses but keeps both ends', () => {
   expect(shorten('GCGUDDLH3WQ6L7RPR5MV6IWVHGHZBWWDTFMFOA4MRKAICOX5FSK2IDWD')).toBe('GCGU…IDWD')
+})
+
+test('writes bytes as hex with leading zeros', () => {
+  expect(toHex(new Uint8Array([0, 10, 255]))).toBe('000aff')
 })

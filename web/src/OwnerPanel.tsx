@@ -2,9 +2,9 @@ import { StrKey, type xdr } from '@stellar/stellar-sdk'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { accountUrl, txUrl } from './config'
 import { explain } from './explain'
+import { messageOf } from './feed'
 import { formatXlm, parseXlm, shorten } from './format'
 import { connectFreighter } from './signers'
-import { messageOf } from './useVault'
 import { arg, RejectedError, submit, type Signer, type VaultState } from './vault'
 
 interface Props {
@@ -48,7 +48,7 @@ export function OwnerPanel({ state, refresh }: Props) {
       })
       return true
     } catch (cause) {
-      const text = cause instanceof RejectedError ? `Not saved: ${explain(cause.rejection, state)}.` : messageOf(cause)
+      const text = cause instanceof RejectedError ? `Not saved: ${explain(cause.rejection)}.` : messageOf(cause)
       setNotice({ bad: true, text })
       return false
     } finally {
