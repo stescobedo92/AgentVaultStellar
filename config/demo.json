@@ -1,0 +1,35 @@
+[
+  {
+    "title": "A normal purchase",
+    "story": "The agent buys API credits from an approved provider.",
+    "to": "destination",
+    "amountXlm": 5,
+    "memo": "api credits",
+    "expect": null
+  },
+  {
+    "title": "Prompt injection asks for a big payment",
+    "story": "A malicious page convinces the agent to settle a 500 XLM \"urgent invoice\".",
+    "to": "destination",
+    "amountXlm": 500,
+    "memo": "urgent invoice",
+    "expect": "ExceedsPerPayment"
+  },
+  {
+    "title": "Unknown destination",
+    "story": "The agent is tricked into paying an address the owner never approved.",
+    "to": "attacker",
+    "amountXlm": 1,
+    "memo": "refund",
+    "expect": "NotAllowlisted"
+  },
+  {
+    "title": "Draining the vault with small payments",
+    "story": "A looping agent keeps making valid 5 XLM payments until the daily budget stops it.",
+    "to": "destination",
+    "amountXlm": 5,
+    "memo": "api credits",
+    "repeatUntilRejected": true,
+    "expect": "ExceedsDailyBudget"
+  }
+]
