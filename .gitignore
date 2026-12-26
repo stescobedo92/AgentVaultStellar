@@ -1,0 +1,19 @@
+# Build output
+target/
+node_modules/
+dist/
+test_snapshots/
+
+# Secrets: never committed
+.env
+.env.*
+!.env.example
+.stellar/
+*.pem
+*.key
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+*.log
