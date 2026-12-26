@@ -8,7 +8,7 @@ test_snapshots/
 .env
 .env.*
 !.env.example
-.stellar/
+.testnet-keys/
 *.pem
 *.key
 
